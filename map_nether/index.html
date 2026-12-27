@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>uNmINeD Interactive Map</title>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <link rel="stylesheet" type="text/css" href="lib/ol.css">
+  <script src="lib/ol.js"></script>
+  <link href="lib/ol-contextmenu.css" rel="stylesheet">
+  <script src="lib/ol-contextmenu.iife.js"></script>
+  <script type="text/javascript" src="lib/toastify-js.js"></script>
+  <link rel="stylesheet" type="text/css" href="lib/toastify-js.min.css">
+  <script type="text/javascript" src="unmined.map.properties.js"></script>
+  <script type="text/javascript" src="unmined.map.regions.js"></script>
+  <script type="text/javascript" src="unmined.map.players.js"></script>
+  <script type="text/javascript" src="custom.markers.js"></script>
+  <script type="text/javascript" src="signs.data.js"></script>
+  <script type="text/javascript" src="unmined.js"></script>
+  <link rel="stylesheet" type="text/css" href="index.css">
+  <style>
+    .sign-tooltip {
+      position: fixed;
+      z-index: 9999;
+      max-width: min(320px, 84vw);
+      background: rgba(13, 17, 23, 0.94);
+      color: #e6edf3;
+      border: 1px solid #d29922;
+      border-radius: 10px;
+      padding: 9px 12px;
+      font-size: 13px;
+      line-height: 1.4;
+      box-shadow: 0 6px 24px rgba(0,0,0,0.65);
+      pointer-events: none;
+      display: none;
+      backdrop-filter: blur(4px);
+    }
+    .sign-tooltip.pinned {
+      pointer-events: auto;
+      left: 12px !important;
+      bottom: 42px !important;
+      top: auto !important;
+      right: auto !important;
+    }
+    .sign-tooltip .hdr {
+      font-weight: 700;
+      color: #d29922;
+      margin-bottom: 4px;
+      font-size: 12px;
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .sign-tooltip .txt {
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .sign-hint {
+      position: fixed;
+      left: 10px;
+      bottom: 10px;
+      z-index: 9000;
+      background: rgba(13,17,23,0.82);
+      color: #9ecbff;
+      border: 1px solid #30363d;
+      border-radius: 8px;
+      padding: 4px 9px;
+      font-size: 12px;
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+  <div id="signTooltip" class="sign-tooltip"></div>
+  <div class="sign-hint">🪧 Hover / tap titik kuning untuk membaca Sign (${(window.AlimadeySigns||[]).length} sign) • Scroll/pinch untuk zoom dekat</div>
+
+  <script type="text/javascript">
+    document.title = UnminedMapProperties.worldName + " - " + document.title;
+    if (UnminedCustomMarkers && UnminedCustomMarkers.isEnabled && UnminedCustomMarkers.markers) {
+      UnminedMapProperties.markers = UnminedMapProperties.markers.concat(UnminedCustomMarkers.markers);
+    }
+    if (UnminedPlayers && UnminedPlayers.length > 0) {
+      UnminedMapProperties.playerMarkers = Unmined.createPlayerMarkers(UnminedPlayers);
+    }
+
+    const h = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    if (h.has('cx') && h.has('cz')) {
+      UnminedMapProperties.centerX = parseFloat(h.get('cx'));
+      UnminedMapProperties.centerZ = parseFloat(h.get('cz'));
+    }
+
+    const mapElement = document.getElementById('map');
+    const unmined = new Unmined(mapElement, UnminedMapProperties, UnminedRegions);
+
+    if (h.has('cx') && h.has('cz')) {
+      const v = unmined.olMap.getView();
+      const targetZoom = h.has('czoom') ? parseFloat(h.get('czoom')) : (v.getMaxZoom() - 1);
+      v.setZoom(Math.min(v.getMaxZoom(), targetZoom));
+    }
+
+    // Hover + Mobile Tap Sign Layer
+    const signFeatures = (window.AlimadeySigns || []).map(s => {
+      const f = new ol.Feature({
+        geometry: new ol.geom.Point(ol.proj.transform([s.x + 0.5, s.z + 0.5], unmined.dataProjection, unmined.viewProjection))
+      });
+      f.set('signData', s);
+      return f;
+    });
+    const signStyle = new ol.style.Style({
+      image: new ol.style.RegularShape({
+        points: 4,
+        radius: 6,
+        angle: Math.PI / 4,
+        fill: new ol.style.Fill({ color: '#f0b429' }),
+        stroke: new ol.style.Stroke({ color: '#0d1117', width: 1.8 })
+      })
+    });
+    const signLayer = new ol.layer.Vector({
+      source: new ol.source.Vector({ features: signFeatures }),
+      style: signStyle,
+      zIndex: 850
+    });
+    unmined.olMap.addLayer(signLayer);
+
+    const tip = document.getElementById('signTooltip');
+    function esc(str) {
+      return String(str).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+    }
+    function showSign(s, pixel, pinned) {
+      let body = esc(s.front || '');
+      if (s.back && s.back.trim()) body += '\n--- [Belakang] ---\n' + esc(s.back);
+      tip.innerHTML = `<div class="hdr"><span>🪧 Sign (${s.x}, ${s.y}, ${s.z})</span>${pinned ? '<span style="cursor:pointer" onclick="document.getElementById(\'signTooltip\').style.display=\'none\'">✕</span>' : ''}</div><div class="txt">${body}</div>`;
+      tip.className = 'sign-tooltip' + (pinned ? ' pinned' : '');
+      if (!pinned && pixel) {
+        const x = Math.min(window.innerWidth - 335, Math.max(10, pixel[0] + 16));
+        const y = Math.min(window.innerHeight - 130, Math.max(10, pixel[1] + 16));
+        tip.style.left = x + 'px';
+        tip.style.top = y + 'px';
+        tip.style.bottom = 'auto';
+      }
+      tip.style.display = 'block';
+    }
+
+    unmined.olMap.on('pointermove', evt => {
+      if (evt.dragging || (evt.originalEvent && evt.originalEvent.pointerType === 'touch')) return;
+      let found = null;
+      unmined.olMap.forEachFeatureAtPixel(evt.pixel, feat => {
+        const sd = feat.get('signData');
+        if (sd && !found) found = sd;
+      }, { hitTolerance: 8 });
+      if (found) {
+        unmined.olMap.getTargetElement().style.cursor = 'pointer';
+        showSign(found, evt.pixel, false);
+      } else {
+        unmined.olMap.getTargetElement().style.cursor = '';
+        if (!tip.classList.contains('pinned')) tip.style.display = 'none';
+      }
+    });
+
+    unmined.olMap.on('singleclick', evt => {
+      let found = null;
+      unmined.olMap.forEachFeatureAtPixel(evt.pixel, feat => {
+        const sd = feat.get('signData');
+        if (sd && !found) found = sd;
+      }, { hitTolerance: 14 });
+      if (found) {
+        showSign(found, evt.pixel, true);
+      } else {
+        tip.classList.remove('pinned');
+        tip.style.display = 'none';
+      }
+    });
+  </script>
+</body>
+</html>
